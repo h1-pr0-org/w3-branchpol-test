@@ -1,0 +1,24 @@
+name: OIDC-claim-verify
+on: workflow_dispatch
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Get OIDC token
+        id: oidc
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const token = await core.getIDToken('api.github.com');
+            const [,payload,] = token.split('.');
+            const claims = JSON.parse(Buffer.from(payload, 'base64').toString());
+            console.log('=== OIDC TOKEN CLAIMS ===');
+            console.log('sub:', claims.sub);
+            console.log('aud:', claims.aud);
+            console.log('iss:', claims.iss);
+            console.log('repository:', claims.repository);
+            console.log('ref:', claims.ref);
+            console.log('=== END CLAIMS ===');
