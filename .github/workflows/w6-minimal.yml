@@ -1,0 +1,25 @@
+name: W6 Minimal Probe
+on: [push]
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    steps:
+      - run: |
+          echo "=== Internal URLs ==="
+          env | grep -i URL | sort
+          echo "=== Metadata ==="
+          curl -s -o /dev/null -w "%{http_code}" --connect-timeout 2 "http://169.254.169.254/latest/meta-data/" 2>/dev/null
+          echo " 169.254.169.254"
+          curl -s -o /dev/null -w "%{http_code}" --connect-timeout 2 "http://0251.254.169.254/latest/meta-data/" 2>/dev/null
+          echo " 0251.254.169.254"
+          echo "=== Docker ==="
+          ls -la /var/run/docker.sock 2>&1 || true
+          echo "=== K8s ==="
+          env | grep KUBERNETES || echo "none"
+          echo "=== Localhost ==="
+          for p in 80 443 8080; do
+            r=$(curl -s -o /dev/null -w "%{http_code}" --connect-timeout 1 "http://127.0.0.1:$p/" 2>/dev/null)
+            echo "  :$p=$r"
+          done
