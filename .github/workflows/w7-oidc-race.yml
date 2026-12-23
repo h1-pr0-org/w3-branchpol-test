@@ -1,29 +1,50 @@
-name: W7 OIDC Debug
+name: W7 OIDC Race Fixed
 on:
   workflow_dispatch:
 permissions:
   id-token: write
   contents: read
 jobs:
-  debug:
+  race:
     runs-on: ubuntu-latest
     steps:
-      - name: Debug OIDC token minting
+      - name: Mint OIDC tokens at intervals to detect mid-run claim changes
+        env:
+          OIDC_URL: ${{ secrets.ACTIONS_ID_TOKEN_REQUEST_URL }}
+          OIDC_TOK: ${{ secrets.ACTIONS_ID_TOKEN_REQUEST_TOKEN }}
         run: |
           set +e
-          echo "ACTIONS_ID_TOKEN_REQUEST_URL set: $([ -n \"$ACTIONS_ID_TOKEN_REQUEST_URL\" ] && echo YES || echo NO)"
-          echo "ACTIONS_RUNTIME_TOKEN set: $([ -n \"$ACTIONS_RUNTIME_TOKEN\" ] && echo YES || echo NO)"
-          echo "URL length: ${#ACTIONS_ID_TOKEN_REQUEST_URL}"
-          echo "Token length: ${#ACTIONS_RUNTIME_TOKEN}"
-          if [ -n "$ACTIONS_ID_TOKEN_REQUEST_URL" ]; then
-            echo "Requesting OIDC token..."
-            RESP=$(curl -s -w "\n%{http_code}" -H "Authorization: Bearer $ACTIONS_RUNTIME_TOKEN" "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=api://ActionsOIDCGateway")
+          echo "=== OIDC Race Probe (fixed) ==="
+          echo "URL set: $([ -n "$ACTIONS_ID_TOKEN_REQUEST_URL" ] && echo YES || echo NO)"
+          echo "TOKEN set: $([ -n "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" ] && echo YES || echo NO)"
+          echo "TOKEN len: ${#ACTIONS_ID_TOKEN_REQUEST_TOKEN}"
+          echo "Start: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          PREV_SUB=""
+          for i in $(seq 1 6); do
+            echo ""
+            echo "--- Token $i at $(date -u +%Y-%m-%dT%H:%M:%SZ) ---"
+            RESP=$(curl -s -w "\n%{http_code}" -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=api://ActionsOIDCGateway")
             HTTP_CODE=$(echo "$RESP" | tail -1)
             BODY=$(echo "$RESP" | head -n -1)
             echo "HTTP: $HTTP_CODE"
-            echo "Body: $BODY"
-            VALUE=$(echo "$BODY" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('value','NO_VALUE')); print('count:', d.get('count',0))" 2>&1)
-            echo "Parse: $VALUE"
-          else
-            echo "ERROR: OIDC environment variables not set!"
-          fi
+            if [ "$HTTP_CODE" = "200" ]; then
+              VALUE=$(echo "$BODY" | python3 -c "import sys,json; print(json.load(sys.stdin).get('value','NO_VALUE'))" 2>/dev/null)
+              if [ "$VALUE" != "NO_VALUE" ] && [ -n "$VALUE" ]; then
+                SUB=$(echo "$VALUE" | python3 -c "import sys,json,base64; t=sys.stdin.read().strip().split('.'); p=t[1]+'='*(4-len(t[1])%4); c=json.loads(base64.b64decode(p)); print(c.get('sub',''))" 2>/dev/null)
+                IAT=$(echo "$VALUE" | python3 -c "import sys,json,base64; t=sys.stdin.read().strip().split('.'); p=t[1]+'='*(4-len(t[1])%4); c=json.loads(base64.b64decode(p)); print(c.get('iat',''))" 2>/dev/null)
+                echo "sub: $SUB"
+                echo "iat: $IAT"
+                if [ -n "$PREV_SUB" ] && [ "$SUB" != "$PREV_SUB" ]; then
+                  echo "*** SUB CHANGED! was: $PREV_SUB now: $SUB ***"
+                fi
+                PREV_SUB="$SUB"
+              else
+                echo "Parse error: $BODY"
+              fi
+            else
+              echo "Error: $BODY"
+            fi
+            sleep 10
+          done
+          echo ""
+          echo "=== Done at $(date -u +%Y-%m-%dT%H:%M:%SZ) ==="
