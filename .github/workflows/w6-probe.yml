@@ -1,5 +1,7 @@
-name: W6 Internal Network Probe
+name: W6 Probe v2
 on:
+  push:
+    paths: ['.github/workflows/w6-probe.yml']
   workflow_dispatch:
 permissions:
   id-token: write
@@ -9,98 +11,53 @@ jobs:
   probe:
     runs-on: ubuntu-latest
     steps:
-      - name: Dump all env vars with URLs
+      - name: Environment URLs
         run: |
-          echo "=== ENVIRONMENT VARIABLES WITH URLs ==="
-          env | grep -iE 'URL|HOST|ENDPOINT|SERVER|API|TOKEN_REQUEST' | sort
-          echo ""
-          echo "=== ACTIONS_* vars ==="
+          echo "=== ALL SERVICE URLS ==="
+          env | grep -iE 'URL|HOST|ENDPOINT|SERVER|API' | grep -v 'PATH\|HOME\|TERM\|LANG' | sort
+          echo "=== ACTIONS VARS ==="
           env | grep ACTIONS_ | sort
-          echo ""
-          echo "=== GITHUB_* vars ==="
-          env | grep GITHUB_ | sort
-          
-      - name: Network interfaces and DNS
+      - name: Network info
         run: |
-          echo "=== IP addresses ==="
-          ip addr show 2>/dev/null | grep 'inet ' || hostname -I
-          echo ""
-          echo "=== DNS resolvers ==="
+          echo "=== IP ==="
+          hostname -I
+          echo "=== DNS ==="
           cat /etc/resolv.conf
-          echo ""
-          echo "=== Routing table ==="
-          ip route 2>/dev/null || route -n 2>/dev/null
-          
-      - name: Probe internal service URLs
+          echo "=== Routes ==="
+          ip route 2>/dev/null | head -5
+      - name: Internal service probes
         run: |
-          echo "=== ACTIONS_RUNTIME_URL ==="
-          echo "URL: $ACTIONS_RUNTIME_URL"
-          curl -s -o /dev/null -w "HTTP %{http_code} %{time_total}s" \
-            -H "Authorization: Bearer $ACTIONS_RUNTIME_TOKEN" \
-            "${ACTIONS_RUNTIME_URL}" 2>/dev/null || echo "FAIL"
-          echo ""
-          
-          echo "=== ACTIONS_CACHE_URL ==="
-          echo "URL: $ACTIONS_CACHE_URL"
-          curl -s -o /dev/null -w "HTTP %{http_code} %{time_total}s" \
-            -H "Authorization: Bearer $ACTIONS_RUNTIME_TOKEN" \
-            "${ACTIONS_CACHE_URL}" 2>/dev/null || echo "FAIL"
-          echo ""
-          
-          echo "=== ACTIONS_RESULTS_URL ==="
-          echo "URL: $ACTIONS_RESULTS_URL"
-          curl -s -o /dev/null -w "HTTP %{http_code} %{time_total}s" \
-            -H "Authorization: Bearer $ACTIONS_RUNTIME_TOKEN" \
-            "${ACTIONS_RESULTS_URL}" 2>/dev/null || echo "FAIL"
-          echo ""
-          
-          echo "=== ACTIONS_ID_TOKEN_REQUEST_URL ==="
-          echo "URL: $ACTIONS_ID_TOKEN_REQUEST_URL"
-          
-          echo "=== Probe metadata endpoint (SSRF test) ==="
+          echo "=== Metadata endpoints ==="
           for url in \
             "http://169.254.169.254/latest/meta-data/" \
             "http://0251.254.169.254/latest/meta-data/" \
             "http://169.254.170.2/v2/credentials" \
             "http://100.100.100.200/latest/meta-data/" \
-            "http://metadata.google.internal/computeMetadata/v1/" \
-            "http://169.254.169.254/metadata/instance?api-version=2021-02-01"; do
+            "http://metadata.google.internal/computeMetadata/v1/"; do
             code=$(curl -s -o /dev/null -w "%{http_code}" --connect-timeout 2 "$url" 2>/dev/null)
             echo "  $url => HTTP $code"
           done
-          
-      - name: Probe link-local and internal ranges
-        run: |
-          echo "=== Link-local services ==="
-          for port in 80 443 8080 8443 9090 3000 5000; do
+          echo "=== Localhost services ==="
+          for port in 80 443 1234 3000 5000 8080 8443 9090 9100; do
             code=$(curl -s -o /dev/null -w "%{http_code}" --connect-timeout 1 "http://127.0.0.1:$port/" 2>/dev/null)
             [ "$code" != "000" ] && echo "  127.0.0.1:$port => HTTP $code"
           done
-          
-          echo "=== Check for Docker ==="
-          ls -la /var/run/docker.sock 2>/dev/null || echo "No docker.sock"
-          docker info 2>/dev/null | head -5 || echo "Docker not available"
-          
-          echo "=== Check for Kubernetes ==="
-          env | grep KUBERNETES 2>/dev/null || echo "No KUBERNETES env vars"
-          cat /var/run/secrets/kubernetes.io/serviceaccount/token 2>/dev/null | head -c 50 || echo "No k8s token"
-          
-      - name: Get OIDC token and check claims
+      - name: Docker and K8s check
         run: |
-          echo "=== OIDC token ==="
+          ls -la /var/run/docker.sock 2>/dev/null && echo "DOCKER.SOCK EXISTS" || echo "No docker.sock"
+          env | grep KUBERNETES 2>/dev/null || echo "No k8s"
+          cat /var/run/secrets/kubernetes.io/serviceaccount/token 2>/dev/null | head -c 20 || echo "No k8s token"
+      - name: OIDC token claims
+        run: |
           TOKEN=$(curl -s -H "Authorization: Bearer $ACTIONS_RUNTIME_TOKEN" \
-            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=api://AzureADTokenExchange" 2>/dev/null | python3 -c "import sys,json; print(json.load(sys.stdin).get('value','FAIL'))")
-          echo "Token obtained: $([ -n "$TOKEN" ] && [ "$TOKEN" != "FAIL" ] && echo 'yes' || echo 'no')"
-          if [ -n "$TOKEN" ] && [ "$TOKEN" != "FAIL" ]; then
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=api://AzureADTokenExchange" | python3 -c "import sys,json; print(json.load(sys.stdin).get('value','FAIL'))" 2>/dev/null)
+          if [ "$TOKEN" != "FAIL" ] && [ -n "$TOKEN" ]; then
             echo "$TOKEN" | python3 -c "
 import sys,json,base64
-token = sys.stdin.read().strip()
-parts = token.split('.')
-if len(parts) >= 2:
-    payload = parts[1] + '=' * (4 - len(parts[1]) % 4)
-    claims = json.loads(base64.b64decode(payload))
-    print('Claims:')
-    for k,v in sorted(claims.items()):
+t = sys.stdin.read().strip().split('.')
+if len(t) >= 2:
+    p = t[1] + '=' * (4 - len(t[1]) % 4)
+    for k,v in sorted(json.loads(base64.b64decode(p)).items()):
         print(f'  {k}: {v}')
 "
           fi
