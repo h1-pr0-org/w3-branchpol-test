@@ -1,0 +1,42 @@
+name: W7 OIDC Race
+on:
+  workflow_dispatch:
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  race:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Mint OIDC tokens at intervals and log claim changes
+        run: |
+          set +e
+          echo "=== OIDC Race Probe ==="
+          echo "Start: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          for i in $(seq 1 6); do
+            echo ""
+            echo "--- Token $i at $(date -u +%Y-%m-%dT%H:%M:%SZ) ---"
+            TOKEN=$(curl -s -H "Authorization: Bearer $ACTIONS_RUNTIME_TOKEN" \
+              "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=api://ActionsOIDCGateway" | \
+              python3 -c "import sys,json; print(json.load(sys.stdin).get('value','FAIL'))" 2>/dev/null)
+            if [ "$TOKEN" != "FAIL" ] && [ -n "$TOKEN" ]; then
+              echo "$TOKEN" | python3 -c "
+          import sys,json,base64
+          t=sys.stdin.read().strip().split('.')
+          if len(t)>=2:
+            p=t[1]+'='*(4-len(t[1])%4)
+            c=json.loads(base64.b64decode(p))
+            print(f'  sub: {c.get(\"sub\",\"\")}')
+            print(f'  iss: {c.get(\"iss\",\"\")}')
+            print(f'  aud: {c.get(\"aud\",\"\")}')
+            print(f'  ref: {c.get(\"ref\",\"\")}')
+            print(f'  environment: {c.get(\"environment\",\"\")}')
+            print(f'  job_workflow_ref: {c.get(\"job_workflow_ref\",\"\")}')
+            print(f'  iat: {c.get(\"iat\",\"\")}')"
+            else
+              echo "  MINT FAILED"
+            fi
+            sleep 10
+          done
+          echo ""
+          echo "=== Done at $(date -u +%Y-%m-%dT%H:%M:%SZ) ==="
