@@ -1,42 +1,29 @@
-name: W7 OIDC Race
+name: W7 OIDC Debug
 on:
   workflow_dispatch:
 permissions:
   id-token: write
   contents: read
 jobs:
-  race:
+  debug:
     runs-on: ubuntu-latest
     steps:
-      - name: Mint OIDC tokens at intervals and log claim changes
+      - name: Debug OIDC token minting
         run: |
           set +e
-          echo "=== OIDC Race Probe ==="
-          echo "Start: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          for i in $(seq 1 6); do
-            echo ""
-            echo "--- Token $i at $(date -u +%Y-%m-%dT%H:%M:%SZ) ---"
-            TOKEN=$(curl -s -H "Authorization: Bearer $ACTIONS_RUNTIME_TOKEN" \
-              "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=api://ActionsOIDCGateway" | \
-              python3 -c "import sys,json; print(json.load(sys.stdin).get('value','FAIL'))" 2>/dev/null)
-            if [ "$TOKEN" != "FAIL" ] && [ -n "$TOKEN" ]; then
-              echo "$TOKEN" | python3 -c "
-          import sys,json,base64
-          t=sys.stdin.read().strip().split('.')
-          if len(t)>=2:
-            p=t[1]+'='*(4-len(t[1])%4)
-            c=json.loads(base64.b64decode(p))
-            print(f'  sub: {c.get(\"sub\",\"\")}')
-            print(f'  iss: {c.get(\"iss\",\"\")}')
-            print(f'  aud: {c.get(\"aud\",\"\")}')
-            print(f'  ref: {c.get(\"ref\",\"\")}')
-            print(f'  environment: {c.get(\"environment\",\"\")}')
-            print(f'  job_workflow_ref: {c.get(\"job_workflow_ref\",\"\")}')
-            print(f'  iat: {c.get(\"iat\",\"\")}')"
-            else
-              echo "  MINT FAILED"
-            fi
-            sleep 10
-          done
-          echo ""
-          echo "=== Done at $(date -u +%Y-%m-%dT%H:%M:%SZ) ==="
+          echo "ACTIONS_ID_TOKEN_REQUEST_URL set: $([ -n \"$ACTIONS_ID_TOKEN_REQUEST_URL\" ] && echo YES || echo NO)"
+          echo "ACTIONS_RUNTIME_TOKEN set: $([ -n \"$ACTIONS_RUNTIME_TOKEN\" ] && echo YES || echo NO)"
+          echo "URL length: ${#ACTIONS_ID_TOKEN_REQUEST_URL}"
+          echo "Token length: ${#ACTIONS_RUNTIME_TOKEN}"
+          if [ -n "$ACTIONS_ID_TOKEN_REQUEST_URL" ]; then
+            echo "Requesting OIDC token..."
+            RESP=$(curl -s -w "\n%{http_code}" -H "Authorization: Bearer $ACTIONS_RUNTIME_TOKEN" "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=api://ActionsOIDCGateway")
+            HTTP_CODE=$(echo "$RESP" | tail -1)
+            BODY=$(echo "$RESP" | head -n -1)
+            echo "HTTP: $HTTP_CODE"
+            echo "Body: $BODY"
+            VALUE=$(echo "$BODY" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('value','NO_VALUE')); print('count:', d.get('count',0))" 2>&1)
+            echo "Parse: $VALUE"
+          else
+            echo "ERROR: OIDC environment variables not set!"
+          fi
